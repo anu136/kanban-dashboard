@@ -1,0 +1,136 @@
+
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_IMAGE = 'gitasmriti12/kanban-dashboard'
+        DOCKER_CREDENTIALS = 'dockerhub-credentials'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main',
+                    url: 'https://github.com/anu136/kanban-dashboard.git'
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh 'docker build -t $DOCKER_IMAGE:$BUILD_NUMBER .'
+            }
+        }
+
+        stage('Login to Docker Hub') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: DOCKER_CREDENTIALS,
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKER_PASS" | docker login \
+                        -u "$DOCKER_USER" --password-stdin
+                    '''
+                }
+            }
+        }
+
+        stage('Push Docker Image') {
+            steps {
+                sh 'docker push $DOCKER_IMAGE:$BUILD_NUMBER'
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                sh '''
+                    set -e
+
+                    NEW_IMAGE=$DOCKER_IMAGE:$BUILD_NUMBER
+
+                    OLD_IMAGE=$(docker inspect \
+                    --format='{{.Config.Image}}' kanban-dashboard)
+
+                    echo "Testing new image: $NEW_IMAGE"
+
+                    docker rm -f kanban-dashboard-candidate || true
+
+                    docker run -d \
+                    --name kanban-dashboard-candidate \
+                    -p 127.0.0.1:8081:80 \
+                    --memory=256m \
+                    --cpus=0.5 \
+                    $NEW_IMAGE
+
+                    HEALTHY=false
+
+                    for i in $(seq 1 20); do
+                        if curl -fsS http://127.0.0.1:8081/ \
+                        >/dev/null; then
+                            HEALTHY=true
+                            break
+                        fi
+                        sleep 3
+                    done
+
+                    docker rm -f kanban-dashboard-candidate
+
+                    if [ "$HEALTHY" != "true" ]; then
+                        echo "Candidate health check failed"
+                        exit 1
+                    fi
+
+                    echo "Deploying new image..."
+
+                    docker rm -f kanban-dashboard
+
+                    docker run -d \
+                    --name kanban-dashboard \
+                    --restart unless-stopped \
+                    -p 80:80 \
+                    --memory=256m \
+                    --cpus=0.5 \
+                    $NEW_IMAGE
+
+                    HEALTHY=false
+
+                    for i in $(seq 1 20); do
+                        if curl -fsS http://localhost/ >/dev/null; then
+                            HEALTHY=true
+                            break
+                        fi
+                        sleep 3
+                    done
+
+                    if [ "$HEALTHY" != "true" ]; then
+                        echo "Deployment failed. Rolling back..."
+
+                        docker rm -f kanban-dashboard || true
+
+                        docker run -d \
+                        --name kanban-dashboard \
+                        --restart unless-stopped \
+                        -p 80:80 \
+                        --memory=256m \
+                        --cpus=0.5 \
+                        $OLD_IMAGE
+
+                        exit 1
+                    fi
+
+                    echo "Deployment successful!"
+                    echo "Running image: $NEW_IMAGE"
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker logout || true'
+        }
+    }
+}
