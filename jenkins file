@@ -8,6 +8,7 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 git branch: 'main',
@@ -17,7 +18,10 @@ pipeline {
 
         stage('Build Docker Image') {
             steps {
-                sh 'docker build -t $DOCKER_IMAGE:$BUILD_NUMBER .'
+                sh '''
+                    set -e
+                    docker build -t $DOCKER_IMAGE:$BUILD_NUMBER .
+                '''
             }
         }
 
@@ -31,8 +35,9 @@ pipeline {
                     )
                 ]) {
                     sh '''
+                        set -e
                         echo "$DOCKER_PASS" | docker login \
-                        -u "$DOCKER_USER" --password-stdin
+                            -u "$DOCKER_USER" --password-stdin
                     '''
                 }
             }
@@ -40,7 +45,10 @@ pipeline {
 
         stage('Push Docker Image') {
             steps {
-                sh 'docker push $DOCKER_IMAGE:$BUILD_NUMBER'
+                sh '''
+                    set -e
+                    docker push $DOCKER_IMAGE:$BUILD_NUMBER
+                '''
             }
         }
 
@@ -49,52 +57,63 @@ pipeline {
                 sh '''
                     set -e
 
-                    NEW_IMAGE=$DOCKER_IMAGE:$BUILD_NUMBER
+                    NEW_IMAGE="$DOCKER_IMAGE:$BUILD_NUMBER"
 
                     OLD_IMAGE=$(docker inspect \
-                    --format='{{.Config.Image}}' kanban-dashboard)
+                        --format='{{.Config.Image}}' kanban-dashboard)
 
                     echo "Testing new image: $NEW_IMAGE"
+                    echo "Previous image: $OLD_IMAGE"
 
+                    # Remove any previous candidate
                     docker rm -f kanban-dashboard-candidate || true
 
+                    # Start candidate container
                     docker run -d \
-                    --name kanban-dashboard-candidate \
-                    -p 127.0.0.1:8081:8080 \
-                    --memory=256m \
-                    --cpus=0.5 \
-                    $NEW_IMAGE
+                        --name kanban-dashboard-candidate \
+                        -p 127.0.0.1:8081:8080 \
+                        --memory=256m \
+                        --cpus=0.5 \
+                        "$NEW_IMAGE"
 
+                    # Candidate health check
                     HEALTHY=false
 
                     for i in $(seq 1 20); do
-                        if curl -fsS http://127.0.0.1:8081/
-                        >/dev/null; then
+                        if curl -fsS http://127.0.0.1:8081/ >/dev/null; then
                             HEALTHY=true
                             break
                         fi
                         sleep 3
                     done
 
-                    docker rm -f kanban-dashboard-candidate
-
+                    # Capture candidate logs if health check fails
                     if [ "$HEALTHY" != "true" ]; then
                         echo "Candidate health check failed"
+                        docker logs kanban-dashboard-candidate || true
+                        docker rm -f kanban-dashboard-candidate || true
                         exit 1
                     fi
 
+                    echo "Candidate health check passed"
+
+                    # Remove candidate before production deployment
+                    docker rm -f kanban-dashboard-candidate
+
+                    # Replace production container
                     echo "Deploying new image..."
 
                     docker rm -f kanban-dashboard
 
                     docker run -d \
-                    --name kanban-dashboard \
-                    --restart unless-stopped \
-                    -p 80:8080 \
-                    --memory=256m \
-                    --cpus=0.5 \
-                    $NEW_IMAGE
+                        --name kanban-dashboard \
+                        --restart unless-stopped \
+                        -p 80:8080 \
+                        --memory=256m \
+                        --cpus=0.5 \
+                        "$NEW_IMAGE"
 
+                    # Production health check
                     HEALTHY=false
 
                     for i in $(seq 1 20); do
@@ -105,19 +124,22 @@ pipeline {
                         sleep 3
                     done
 
+                    # Rollback if production deployment fails
                     if [ "$HEALTHY" != "true" ]; then
                         echo "Deployment failed. Rolling back..."
 
+                        docker logs kanban-dashboard || true
                         docker rm -f kanban-dashboard || true
 
                         docker run -d \
-                        --name kanban-dashboard \
-                        --restart unless-stopped \
-                        -p 80:8080 \
-                        --memory=256m \
-                        --cpus=0.5 \
-                        $OLD_IMAGE
+                            --name kanban-dashboard \
+                            --restart unless-stopped \
+                            -p 80:8080 \
+                            --memory=256m \
+                            --cpus=0.5 \
+                            "$OLD_IMAGE"
 
+                        echo "Rollback completed"
                         exit 1
                     fi
 
