@@ -60,7 +60,7 @@ pipeline {
 
                     docker run -d \
                     --name kanban-dashboard-candidate \
-                    -p 127.0.0.1:8081:80 \
+                    -p 127.0.0.1:8081:8080 \
                     --memory=256m \
                     --cpus=0.5 \
                     $NEW_IMAGE
@@ -90,7 +90,7 @@ pipeline {
                     docker run -d \
                     --name kanban-dashboard \
                     --restart unless-stopped \
-                    -p 80:80 \
+                    -p 80:8080 \
                     --memory=256m \
                     --cpus=0.5 \
                     $NEW_IMAGE
@@ -113,7 +113,7 @@ pipeline {
                         docker run -d \
                         --name kanban-dashboard \
                         --restart unless-stopped \
-                        -p 80:80 \
+                        -p 80:8080 \
                         --memory=256m \
                         --cpus=0.5 \
                         $OLD_IMAGE
