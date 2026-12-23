@@ -68,7 +68,7 @@ pipeline {
                     HEALTHY=false
 
                     for i in $(seq 1 20); do
-                        if curl -fsS http://127.0.0.1:8081:8080/ \
+                        if curl -fsS http://127.0.0.1:8081/ \
                         >/dev/null; then
                             HEALTHY=true
                             break
